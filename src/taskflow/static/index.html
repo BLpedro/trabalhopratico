@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TaskFlow — Gestão de Projetos e Tarefas</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --success: #22c55e;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
+    header { max-width: 1100px; margin: 0 auto 24px; display: flex; justify-content: space-between; align-items: center; }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .badge { background: rgba(34, 197, 94, 0.15); color: var(--success); border: 1px solid var(--success); padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; }
+    main { max-width: 1100px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 18px; }
+    section { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    h2 { margin-top: 0; font-size: 1.1rem; color: var(--accent); }
+    input, select, button { width: 100%; padding: 8px 10px; margin-bottom: 10px; border-radius: 6px; border: 1px solid var(--border); background: #0f172a; color: var(--text); }
+    button { background: var(--accent); color: #0f172a; font-weight: 600; cursor: pointer; border: none; }
+    button:hover { opacity: 0.9; }
+    .item { padding: 8px; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 8px; font-size: 0.9rem; }
+    .muted { color: var(--muted); font-size: 0.82rem; }
+    .actions { display: flex; gap: 6px; margin-top: 6px; }
+    .actions button { padding: 4px 8px; font-size: 0.78rem; margin: 0; }
+    footer { max-width: 1100px; margin: 24px auto 0; color: var(--muted); font-size: 0.85rem; }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>TaskFlow</h1>
+      <div class="muted">Gerenciamento de Projetos e Tarefas — Pipeline CircleCI</div>
+    </div>
+    <span class="badge" id="health-badge">Verificando API...</span>
+  </header>
+
+  <main>
+    <section>
+      <h2>Novo Membro</h2>
+      <input id="member-name" placeholder="Nome completo" />
+      <input id="member-email" placeholder="E-mail" />
+      <select id="member-role">
+        <option value="developer">Developer</option>
+        <option value="qa">QA</option>
+        <option value="config_manager">Gerente de Configuração</option>
+      </select>
+      <button onclick="createMember()">Cadastrar Membro</button>
+      <div id="members-list"></div>
+    </section>
+
+    <section>
+      <h2>Novo Projeto</h2>
+      <input id="project-name" placeholder="Nome do projeto" />
+      <input id="project-desc" placeholder="Descrição" />
+      <button onclick="createProject()">Criar Projeto</button>
+      <div id="projects-list"></div>
+    </section>
+
+    <section>
+      <h2>Nova Tarefa</h2>
+      <select id="task-project"></select>
+      <input id="task-title" placeholder="Título da tarefa" />
+      <select id="task-priority">
+        <option value="low">Baixa</option>
+        <option value="medium" selected>Média</option>
+        <option value="high">Alta</option>
+        <option value="critical">Crítica</option>
+      </select>
+      <button onclick="createTask()">Adicionar Tarefa</button>
+      <div id="tasks-list"></div>
+    </section>
+  </main>
+
+  <footer>
+    Documentação interativa da API: <a href="/docs">/docs</a> | Health Check: <a href="/health">/health</a> | Métricas: <a href="/metrics">/metrics</a>
+  </footer>
+
+  <script>
+    async function api(url, options = {}) {
+      const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...options });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        alert(err.detail || "Erro na requisição");
+        throw new Error(err.detail);
+      }
+      return res.status === 204 ? null : res.json();
+    }
+
+    async function refresh() {
+      const health = await api("/health");
+      document.getElementById("health-badge").textContent = `${health.app} v${health.version} (${health.status})`;
+
+      const [members, projects, tasks] = await Promise.all([
+        api("/api/members"),
+        api("/api/projects"),
+        api("/api/tasks"),
+      ]);
+
+      document.getElementById("members-list").innerHTML = members
+        .map(m => `<div class="item"><strong>${m.name}</strong><div class="muted">${m.email} · ${m.role}</div></div>`)
+        .join("");
+
+      const select = document.getElementById("task-project");
+      select.innerHTML = projects.map(p => `<option value="${p.id}">${p.name}</option>`).join("");
+
+      const projectStats = await Promise.all(projects.map(p => api(`/api/projects/${p.id}/stats`)));
+      document.getElementById("projects-list").innerHTML = projects
+        .map((p, idx) => {
+          const s = projectStats[idx];
+          return `<div class="item"><strong>${p.name}</strong><div class="muted">${s.done_tasks}/${s.total_tasks} concluídas (${s.completion_percentage}%)</div></div>`;
+        })
+        .join("");
+
+      document.getElementById("tasks-list").innerHTML = tasks
+        .map(t => `
+          <div class="item">
+            <strong>${t.title}</strong>
+            <div class="muted">Projeto #${t.project_id} · ${t.status} · prioridade ${t.priority}</div>
+            <div class="actions">
+              <button onclick="setStatus(${t.id}, 'in_progress')">Em Progresso</button>
+              <button onclick="setStatus(${t.id}, 'done')">Concluir</button>
+            </div>
+          </div>
+        `).join("");
+    }
+
+    async function createMember() {
+      await api("/api/members", {
+        method: "POST",
+        body: JSON.stringify({
+          name: document.getElementById("member-name").value,
+          email: document.getElementById("member-email").value,
+          role: document.getElementById("member-role").value,
+        }),
+      });
+      document.getElementById("member-name").value = "";
+      document.getElementById("member-email").value = "";
+      refresh();
+    }
+
+    async function createProject() {
+      await api("/api/projects", {
+        method: "POST",
+        body: JSON.stringify({
+          name: document.getElementById("project-name").value,
+          description: document.getElementById("project-desc").value,
+        }),
+      });
+      document.getElementById("project-name").value = "";
+      document.getElementById("project-desc").value = "";
+      refresh();
+    }
+
+    async function createTask() {
+      const projectId = Number(document.getElementById("task-project").value);
+      if (!projectId) return alert("Crie um projeto primeiro.");
+      await api("/api/tasks", {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: projectId,
+          title: document.getElementById("task-title").value,
+          priority: document.getElementById("task-priority").value,
+        }),
+      });
+      document.getElementById("task-title").value = "";
+      refresh();
+    }
+
+    async function setStatus(id, status) {
+      await api(`/api/tasks/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) });
+      refresh();
+    }
+
+    refresh();
+  </script>
+</body>
+</html>

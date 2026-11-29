@@ -1,0 +1,161 @@
+version: 2.1
+
+executors:
+  python-ci:
+    docker:
+      - image: cimg/python:3.12
+    working_directory: ~/project
+
+commands:
+  install-dependencies:
+    description: "Restaura cache e instala dependências do projeto no virtualenv"
+    steps:
+      - restore_cache:
+          keys:
+            - v1-deps-{{ checksum "requirements.txt" }}
+            - v1-deps-
+      - run:
+          name: Instalar dependências Python
+          command: |
+            python -m venv .venv
+            . .venv/bin/activate
+            pip install --upgrade pip
+            pip install -r requirements.txt
+      - save_cache:
+          key: v1-deps-{{ checksum "requirements.txt" }}
+          paths:
+            - .venv
+
+jobs:
+  # =====================================================================
+  # ETAPA 1: COMMIT (Compilação/Build + Testes de Unidade e Integração)
+  # =====================================================================
+  commit-build:
+    executor: python-ci
+    steps:
+      - checkout
+      - install-dependencies
+      - run:
+          name: Compilar código-fonte e gerar pacotes (.whl / .tar.gz)
+          command: |
+            . .venv/bin/activate
+            python -m compileall -q src
+            python -m build
+      - store_artifacts:
+          path: dist
+          destination: build-packages
+      - persist_to_workspace:
+          root: ~/project
+          paths:
+            - .venv
+            - dist
+
+  unit-tests:
+    executor: python-ci
+    steps:
+      - checkout
+      - attach_workspace:
+          at: ~/project
+      - run:
+          name: Executar suíte de Testes de Unidade
+          command: |
+            . .venv/bin/activate
+            mkdir -p test-results/unit
+            pytest tests/unit --junitxml=test-results/unit/results.xml
+      - store_test_results:
+          path: test-results/unit
+
+  integration-tests:
+    executor: python-ci
+    steps:
+      - checkout
+      - attach_workspace:
+          at: ~/project
+      - run:
+          name: Executar suíte de Testes de Integração
+          command: |
+            . .venv/bin/activate
+            mkdir -p test-results/integration
+            pytest tests/integration --junitxml=test-results/integration/results.xml
+      - store_test_results:
+          path: test-results/integration
+
+  # =====================================================================
+  # ETAPA 2: TESTE DE ACEITAÇÃO (Funcional e Não Funcional)
+  # =====================================================================
+  acceptance-tests:
+    executor: python-ci
+    steps:
+      - checkout
+      - attach_workspace:
+          at: ~/project
+      - run:
+          name: Executar Testes de Aceitação automatizados
+          command: |
+            . .venv/bin/activate
+            mkdir -p test-results/acceptance
+            pytest tests/acceptance --junitxml=test-results/acceptance/results.xml
+      - store_test_results:
+          path: test-results/acceptance
+
+  # =====================================================================
+  # ETAPA 3: LANÇAMENTO (Empacotamento e Entrega via Container Docker)
+  # =====================================================================
+  release-docker:
+    executor: python-ci
+    steps:
+      - checkout
+      - setup_remote_docker:
+          docker_layer_caching: true
+      - run:
+          name: Construir, validar e publicar container Docker
+          command: |
+            chmod +x scripts/deploy_docker.sh
+            ./scripts/deploy_docker.sh
+      - store_artifacts:
+          path: dist
+          destination: docker-release
+
+workflows:
+  version: 2
+  ci-cd-main:
+    jobs:
+      - commit-build:
+          filters:
+            branches:
+              only:
+                - main
+                - master
+      - unit-tests:
+          requires:
+            - commit-build
+          filters:
+            branches:
+              only:
+                - main
+                - master
+      - integration-tests:
+          requires:
+            - commit-build
+          filters:
+            branches:
+              only:
+                - main
+                - master
+      - acceptance-tests:
+          requires:
+            - unit-tests
+            - integration-tests
+          filters:
+            branches:
+              only:
+                - main
+                - master
+      - release-docker:
+          requires:
+            - acceptance-tests
+          filters:
+            branches:
+              only:
+                - main
+                - master
